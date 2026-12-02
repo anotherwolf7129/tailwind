@@ -72,6 +72,12 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 tr.best td{font-weight:600}
 tr.pick{cursor:pointer}tr.pick:hover td{background:color-mix(in srgb,var(--tail) 8%,transparent)}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.prof{margin:4px 0 14px}
+.prof h3{font-size:14px;font-weight:600;margin:0 0 4px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.prof h3 span{font-weight:400;color:var(--mute)}
+.prof .fig{position:relative;height:120px}
+.prof svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.prof .ax{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:2px}
 .win{margin-top:16px}
 .win h3{font-size:14px;font-weight:600;margin:0 0 6px}
 .bars{display:flex;align-items:flex-end;gap:3px;height:70px}
@@ -244,7 +250,7 @@ function applyElevation(segs, elevAt, half = 2) {
   let last = known[0];
   raw = raw.map(z => (z == null ? last : (last = z)));
   const z = raw.map((_, i) => { let sum = 0, n = 0; for (let j = Math.max(0, i - half); j <= Math.min(raw.length - 1, i + half); j++) { sum += raw[j]; n++; } return sum / n; });
-  segs.forEach((s, i) => { s.dz = z[i + 1] - z[i]; s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len)); });
+  segs.forEach((s, i) => { s.za = z[i]; s.zb = z[i + 1]; s.dz = z[i + 1] - z[i]; s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len)); });
   return segs;
 }
 // Point at a distance (m) and bearing (deg) from a [lon, lat] point.
@@ -608,6 +614,7 @@ function loopCard() {
     <p class="verdict">${verdict} ${climbNote(best)}</p>
     ${wxLine}
     <div class="wind">${arrowSvg(ws.from)}<span>Wind from the ${ws.name}, ${ws.spd.toFixed(1)} m/s at 10 m, gusts to ${ws.gust.toFixed(0)} m/s</span></div>
+    <div class="prof" id="prof-out"></div>
     <div class="scroll"><table><thead><tr><th>Loop</th><th>Direction</th><th class="n">Distance</th><th class="n">Climb</th><th class="n">Time</th><th class="n">Wind cost</th><th class="n">Other way</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="win"><h3>Shorter bars mean a faster ride. ${winNote}</h3><div class="bars">${bars}</div><div class="ticks">${ticks}</div></div>
   </article>`;
@@ -634,12 +641,14 @@ function card(key, title) {
     <p class="verdict">${verdict} ${climbNote(best)}</p>
     ${wxLine}
     <div class="wind">${arrowSvg(ws.from)}<span>Wind from the ${ws.name}, ${ws.spd.toFixed(1)} m/s at 10 m, gusts to ${ws.gust.toFixed(0)} m/s</span></div>
+    <div class="prof" id="prof-${key}"></div>
     <div class="scroll"><table><thead><tr><th>Route</th><th class="n">Distance</th><th class="n">Climb</th><th class="n">Time</th><th class="n">Headwind</th><th class="n">vs calm</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="win"><h3>Shorter bars mean a faster ride. ${winNote}</h3><div class="bars">${bars}</div><div class="ticks">${ticks}</div></div>
   </article>`;
 }
 function renderCards() {
   $('cards').innerHTML = state.trip === 'loop' ? loopCard() : card('out', 'Going') + card('ret', 'Coming back');
+  if (state.ret) drawProfile('ret');
   $('cards').querySelectorAll('tr.pick').forEach(tr => tr.onclick = () => { state.sel[tr.dataset.k] = +tr.dataset.i; setView(tr.dataset.k); });
 }
 function headColor(h) { // blue tailwind, grey neutral, orange headwind
@@ -647,6 +656,30 @@ function headColor(h) { // blue tailwind, grey neutral, orange headwind
   const mix = (a, b, f) => a.map((v, i) => Math.round(v + (b[i] - v) * f));
   const c = t < 0 ? mix([45, 52, 64], [20, 110, 235], -t) : mix([45, 52, 64], [245, 95, 20], t);
   return `rgb(${c})`;
+}
+// Elevation profile of the selected route, the line coloured by the wind on each stretch
+function drawProfile(key) {
+  const box = $('prof-' + key), d = state[key];
+  if (!box || !d) return;
+  const x = d.res[state.sel[key]], segs = x.r.segs;
+  if (segs[0].za == null) { box.innerHTML = '<h3>Elevation <span>not available for this route</span></h3>'; return; }
+  const pts = [[0, segs[0].za]]; let acc = 0;
+  segs.forEach(sg => { acc += sg.len; pts.push([acc, sg.zb]); });
+  const zs = pts.map(p => p[1]), lo = Math.min(...zs), hi = Math.max(...zs), span = Math.max(30, hi - lo);
+  const zMin = lo - span * 0.1, zMax = zMin + span * 1.25, total = acc;
+  box.innerHTML = `<h3>Elevation <span>${Math.round(lo)} to ${Math.round(hi)} m · ${Math.round(x.s.climb)} m climbing · ${x.r.name}</span></h3><div class="fig"><svg role="img" aria-label="Elevation profile"></svg></div><div class="ax"><span>0 km</span><span>${km(total / 2)} km</span><span>${km(total)} km</span></div>`;
+  const svg = box.querySelector('svg');
+  const draw = () => {
+    const W = svg.clientWidth || 300, H = svg.clientHeight || 120;
+    const X = m => (m / total) * W, Y = z => H - ((z - zMin) / (zMax - zMin)) * H;
+    const area = `M0 ${H} ` + pts.map(p => `L${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join(' ') + ` L${W} ${H} Z`;
+    let line = '';
+    for (let i = 0; i < segs.length; i++) line += `<line x1="${X(pts[i][0]).toFixed(1)}" y1="${Y(pts[i][1]).toFixed(1)}" x2="${X(pts[i + 1][0]).toFixed(1)}" y2="${Y(pts[i + 1][1]).toFixed(1)}" stroke="${headColor(x.s.per[i])}" stroke-width="3" stroke-linecap="round"/>`;
+    const gl = [hi, lo].map(z => `<line x1="0" x2="${W}" y1="${Y(z).toFixed(1)}" y2="${Y(z).toFixed(1)}" stroke="currentColor" stroke-opacity=".15" stroke-dasharray="3 4"/><text x="4" y="${(Y(z) - 4).toFixed(1)}" font-size="11" fill="currentColor" fill-opacity=".6">${Math.round(z)} m</text>`).join('');
+    svg.innerHTML = `<path d="${area}" fill="currentColor" fill-opacity=".08"/>${gl}${line}`;
+  };
+  draw();
+  if (window.ResizeObserver) { const ro = new ResizeObserver(draw); ro.observe(svg); }
 }
 function setView(v) {
   state.view = v;
@@ -667,6 +700,7 @@ function setView(v) {
       html: `<svg width="22" height="22" viewBox="-11 -11 22 22"><g transform="rotate(${sg.hdg})"><circle r="10" fill="#fff" stroke="#11151a" stroke-width="1.5"/><path d="M-5 3 L0 -4 L5 3" fill="none" stroke="#11151a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g></svg>` }) }).addTo(map));
   }
   map.fitBounds(L.polyline(x.r.coords.map(c => [c[1], c[0]])).getBounds().pad(0.15));
+  drawProfile(v);
   queueWind();
 }
 // Always-on wind layer: a grid of forecast arrows over the visible map

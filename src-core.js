@@ -107,7 +107,7 @@ function applyElevation(segs, elevAt, half = 2) {
   let last = known[0];
   raw = raw.map(z => (z == null ? last : (last = z)));
   const z = raw.map((_, i) => { let sum = 0, n = 0; for (let j = Math.max(0, i - half); j <= Math.min(raw.length - 1, i + half); j++) { sum += raw[j]; n++; } return sum / n; });
-  segs.forEach((s, i) => { s.dz = z[i + 1] - z[i]; s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len)); });
+  segs.forEach((s, i) => { s.za = z[i]; s.zb = z[i + 1]; s.dz = z[i + 1] - z[i]; s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len)); });
   return segs;
 }
 // Point at a distance (m) and bearing (deg) from a [lon, lat] point.
