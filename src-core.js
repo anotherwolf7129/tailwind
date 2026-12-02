@@ -1,0 +1,121 @@
+// Core model: geometry, wind interpolation, rider physics, route simulation.
+// Pure functions so they can be tested outside the browser.
+const R_EARTH = 6371000, DEG = Math.PI / 180;
+
+function haversine(a, b) {
+  const dLat = (b[1] - a[1]) * DEG, dLon = (b[0] - a[0]) * DEG;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * DEG) * Math.cos(b[1] * DEG) * Math.sin(dLon / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.sqrt(s));
+}
+// Bearing of travel in degrees, 0 = north, 90 = east. Points are [lon, lat].
+function bearing(a, b) {
+  const y = Math.sin((b[0] - a[0]) * DEG) * Math.cos(b[1] * DEG);
+  const x = Math.cos(a[1] * DEG) * Math.sin(b[1] * DEG) - Math.sin(a[1] * DEG) * Math.cos(b[1] * DEG) * Math.cos((b[0] - a[0]) * DEG);
+  return (Math.atan2(y, x) / DEG + 360) % 360;
+}
+// Merge a polyline into segments of roughly `step` metres.
+function segmentize(coords, step = 150) {
+  const segs = [];
+  let start = coords[0], len = 0;
+  for (let i = 1; i < coords.length; i++) {
+    len += haversine(coords[i - 1], coords[i]);
+    if (len >= step || i === coords.length - 1) {
+      if (len > 0) segs.push({ a: start, b: coords[i], len, mid: [(start[0] + coords[i][0]) / 2, (start[1] + coords[i][1]) / 2], hdg: bearing(start, coords[i]) });
+      start = coords[i]; len = 0;
+    }
+  }
+  return segs;
+}
+// Build a wind field from Open-Meteo multi-location hourly data.
+// stations: [{lon, lat, t:[unix s], spd:[m/s], dir:[deg from], gust:[m/s]}]
+// Directions are converted to u/v vectors (direction the air moves toward) so interpolation is correct.
+function makeWindField(stations) {
+  const st = stations.map(s => ({
+    lon: s.lon, lat: s.lat, t: s.t,
+    u: s.spd.map((w, i) => -w * Math.sin(s.dir[i] * DEG)),
+    v: s.spd.map((w, i) => -w * Math.cos(s.dir[i] * DEG)),
+    g: s.gust || s.spd
+  }));
+  function atStation(s, tSec) {
+    const t = s.t;
+    if (tSec <= t[0]) return [s.u[0], s.v[0], s.g[0]];
+    if (tSec >= t[t.length - 1]) { const k = t.length - 1; return [s.u[k], s.v[k], s.g[k]]; }
+    let i = 0; while (t[i + 1] < tSec) i++;
+    const f = (tSec - t[i]) / (t[i + 1] - t[i]);
+    return [s.u[i] + f * (s.u[i + 1] - s.u[i]), s.v[i] + f * (s.v[i + 1] - s.v[i]), s.g[i] + f * (s.g[i + 1] - s.g[i])];
+  }
+  return function windAt(lon, lat, tSec) {
+    let wu = 0, wv = 0, wg = 0, wsum = 0;
+    for (const s of st) {
+      const d = haversine([lon, lat], [s.lon, s.lat]);
+      const [u, v, g] = atStation(s, tSec);
+      if (d < 50) return { u, v, gust: g };
+      const w = 1 / (d * d);
+      wu += w * u; wv += w * v; wg += w * g; wsum += w;
+    }
+    return { u: wu / wsum, v: wv / wsum, gust: wg / wsum };
+  };
+}
+// Components relative to a heading: head > 0 means wind in your face.
+function relWind(w, hdg) {
+  const sx = Math.sin(hdg * DEG), cy = Math.cos(hdg * DEG);
+  const tail = w.u * sx + w.v * cy;
+  return { head: -tail, cross: Math.abs(w.u * cy - w.v * sx) };
+}
+// Steady speed at constant power against an along-track headwind (m/s).
+function speedForPower(p, head) {
+  const m = p.mass, g = 9.81, rho = 1.225;
+  const R = p.crr * m * g, k = 0.5 * rho * p.cda;
+  const need = v => { const va = v + head; return v * (R + k * va * Math.abs(va)); };
+  let lo = 0.5, hi = p.vmax;
+  if (need(hi) <= p.watts) return hi;      // strong tailwind, rider caps speed
+  if (need(lo) >= p.watts) return lo;
+  for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; need(mid) < p.watts ? lo = mid : hi = mid; }
+  return (lo + hi) / 2;
+}
+// Ride a route starting at tStart (unix s). Wind evolves with time as you ride.
+function simulate(segs, windAt, tStart, p) {
+  let t = tStart, dist = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
+  const per = [];
+  for (const s of segs) {
+    const w = windAt(s.mid[0], s.mid[1], t + 0.5 * s.len / 5);
+    const r = relWind(w, s.hdg);
+    const head = r.head * p.heightFactor;
+    const v = speedForPower(p, head);
+    t += s.len / v; dist += s.len;
+    headSum += head * s.len; crossSum += r.cross * p.heightFactor * s.len;
+    maxHead = Math.max(maxHead, head); maxGust = Math.max(maxGust, w.gust);
+    per.push(head);
+  }
+  return { time: t - tStart, dist, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
+}
+// Same route with no wind, as a baseline.
+function calmTime(segs, p) {
+  let t = 0; const v = speedForPower(p, 0);
+  for (const s of segs) t += s.len / v;
+  return t;
+}
+// Point offset sideways from the A→B midpoint, used to coax out more route options.
+function sideVia(a, b, frac) {
+  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const d = haversine(a, b) * frac;
+  const h = (bearing(a, b) + 90) * DEG;
+  const dLat = (d * Math.cos(h)) / R_EARTH / DEG;
+  const dLon = (d * Math.sin(h)) / (R_EARTH * Math.cos(mid[1] * DEG)) / DEG;
+  return [mid[0] + dLon, mid[1] + dLat];
+}
+// Drop near-duplicate routes and wild detours.
+function dedupeRoutes(routes) {
+  routes.sort((x, y) => x.distance - y.distance);
+  const out = [];
+  const shortest = routes.length ? routes[0].distance : 0;
+  for (const r of routes) {
+    if (r.distance > shortest * 1.6) continue;
+    const c = r.coords, m = c[Math.floor(c.length / 2)];
+    const dup = out.some(o => Math.abs(o.distance - r.distance) / r.distance < 0.02 &&
+      haversine(o.coords[Math.floor(o.coords.length / 2)], m) < 300);
+    if (!dup) out.push(r);
+  }
+  return out.slice(0, 5);
+}
+if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, sideVia, dedupeRoutes };

@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tailwind route planner</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE  a calm riding tool, quick to read at a red light
+   IDEA   a wind sock and a route card clipped to the handlebar
+   PICTURE the map with every route coloured by headwind (orange) and tailwind (blue)
+   COLOUR white, ink, sky blue for help, signal orange for resistance
+   LAYOUT controls strip, map, then two verdict cards (going and coming back) */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1216);--panel:light-dark(#f3f5f8,#181c22);--ink:light-dark(#11151a,#eef1f4);--mute:light-dark(#5b6470,#9aa3ad);--line:light-dark(#dde2e8,#2a3038);--tail:#1f7ae0;--head:#f0641e;--good:light-dark(#0f5fbf,#5aa6ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Semi Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(26px,4vw,36px)}h2{font-size:22px}
+header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;padding:18px max(4vw,16px) 6px}
+header p{margin:0;color:var(--mute)}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:10px max(4vw,16px)}
+label{display:block;font-size:13px;color:var(--mute);margin-bottom:3px}
+input,select,button{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:8px 12px;width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid var(--tail);outline-offset:1px}
+.field{position:relative}
+.sugg{position:absolute;z-index:1000;left:0;right:0;top:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;margin-top:4px;overflow:hidden;display:none}
+.sugg button{border:0;border-radius:0;text-align:left;min-height:40px;font-size:14px;display:block}
+.sugg button:hover{background:var(--panel)}
+.go{background:var(--ink);color:var(--bg);border:0;font-weight:600;cursor:pointer}
+.go:disabled{opacity:.5;cursor:wait}
+.row{display:flex;gap:8px}
+.hint{padding:0 max(4vw,16px);color:var(--mute);font-size:14px;margin:2px 0 8px}
+#status{padding:0 max(4vw,16px);min-height:22px;font-size:14px}
+#status.err{color:var(--head)}
+.mapwrap{position:relative;margin:0 max(4vw,16px);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
+#map{height:min(58vh,520px);background:var(--panel)}
+.legend{position:absolute;z-index:500;right:10px;bottom:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px}
+.ramp{width:150px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--tail),#c9ced6,var(--head));margin:4px 0 2px}
+.ramp+div{display:flex;justify-content:space-between;color:var(--mute)}
+.tabs{position:absolute;z-index:500;left:10px;top:10px;display:flex;gap:6px}
+.tabs button{width:auto;min-height:38px;font-size:14px;font-weight:600;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px;padding:18px max(4vw,16px) 8px}
+.card{background:var(--panel);border-radius:14px;padding:18px}
+.card .big{font-size:clamp(34px,6vw,48px)}
+.verdict{margin:6px 0 12px;color:var(--mute)}
+.verdict b{color:var(--ink)}
+.wind{display:flex;align-items:center;gap:10px;margin:8px 0 14px;font-size:14px;color:var(--mute)}
+.wind svg{flex:none}
+.temp{display:flex;align-items:baseline;gap:10px;margin-top:4px;color:var(--mute);font-size:14px;flex-wrap:wrap}.temp .deg{font:700 24px 'Barlow Semi Condensed',Barlow,sans-serif;color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-weight:500;color:var(--mute);text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+td{padding:7px 4px;border-bottom:1px solid var(--line);white-space:nowrap}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.best td{font-weight:600}
+tr.pick{cursor:pointer}tr.pick:hover td{background:color-mix(in srgb,var(--tail) 8%,transparent)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.win{margin-top:16px}
+.win h3{font-size:14px;font-weight:600;margin:0 0 6px}
+.bars{display:flex;align-items:flex-end;gap:3px;height:70px}
+.bars div{flex:1;background:#c9ced6;border-radius:3px 3px 0 0;position:relative}
+.bars div.cur{background:var(--ink)}.bars div.top{background:var(--tail)}
+.ticks{display:flex;gap:3px;font-size:11px;color:var(--mute)}.ticks span{flex:1;text-align:center;white-space:nowrap;overflow:hidden}
+details{padding:8px max(4vw,16px) 32px;color:var(--mute);font-size:14px}
+details .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:10px}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--ink);font-weight:600}
+.empty{color:var(--mute);padding:28px 18px;text-align:center;background:var(--panel);border-radius:14px}
+footer{padding:0 max(4vw,16px) 28px;color:var(--mute);font-size:13px}
+footer a{color:inherit}
+@media(max-width:600px){#map{height:46vh}.legend{display:none}}
+</style>
+</head>
+<body>
+<header><h1>Tailwind</h1><p>Picks the bike route with the least wind in your face, going out and coming back, using live forecasts.</p></header>
+
+<form class="ctl" id="form">
+  <div class="field"><label for="from">Start</label><input id="from" autocomplete="off" placeholder="Search or tap the map"><div class="sugg" id="from-s"></div></div>
+  <div class="field"><label for="to">Destination</label><input id="to" autocomplete="off" placeholder="Search or tap the map"><div class="sugg" id="to-s"></div></div>
+  <div><label for="dep">Leaving at</label><input id="dep" type="datetime-local"></div>
+  <div><label for="ret">Heading back at</label><input id="ret" type="datetime-local"></div>
+  <div><label for="rider">Rider</label><select id="rider"><option value="casual">Casual, upright bike</option><option value="commute" selected>Commuter</option><option value="road">Road bike, tucked</option></select></div>
+  <div><label>&nbsp;</label><div class="row"><button type="button" id="swap" style="width:auto" aria-label="Swap start and destination">⇅</button><button class="go" id="plan">Find best routes</button></div></div>
+</form>
+<p class="hint">Tap the map once for the start and again for the destination. Forecasts cover the next few days.</p>
+<div id="status" role="status"></div>
+
+<div class="mapwrap">
+  <div id="map"></div>
+  <div class="tabs"><button id="t-out" aria-pressed="true">Going</button><button id="t-ret" aria-pressed="false">Coming back</button></div>
+  <div class="legend">Wind along the route<div class="ramp"></div><div><span>tailwind</span><span>headwind</span></div></div>
+</div>
+
+<section class="cards" id="cards"><div class="empty" style="grid-column:1/-1">Set a start and destination, then press Find best routes.</div></section>
+
+<details>
+  <summary>Rider and model settings</summary>
+  <div class="grid">
+    <div><label for="watts">Steady effort (watts)</label><input id="watts" type="number" min="40" max="400" step="5"></div>
+    <div><label for="mass">Rider plus bike (kg)</label><input id="mass" type="number" min="40" max="200"></div>
+    <div><label for="cda">Drag area CdA (m²)</label><input id="cda" type="number" min="0.2" max="0.9" step="0.01"></div>
+    <div><label for="vmax">Top cruising speed (km/h)</label><input id="vmax" type="number" min="15" max="60"></div>
+    <div><label for="hf">Wind at rider height (% of 10 m forecast)</label><input id="hf" type="number" min="30" max="100" step="5" value="60"></div>
+  </div>
+  <p>The model holds your effort constant and works out how fast you'd go on each stretch given the wind along it, so a route's time already accounts for headwinds slowing you and tailwinds helping. Forecast wind is measured 10 m up. Near the ground, among buildings and trees, it's usually weaker, which is what the rider height setting is for. Hills aren't included yet.</p>
+</details>
+<footer>Wind from <a href="https://open-meteo.com/">Open-Meteo</a>. Bike routing from the <a href="https://routing.openstreetmap.de/">FOSSGIS OSRM server</a>. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, tiles © <a href="https://carto.com/attributions">CARTO</a>.</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// Core model: geometry, wind interpolation, rider physics, route simulation.
+// Pure functions so they can be tested outside the browser.
+const R_EARTH = 6371000, DEG = Math.PI / 180;
+
+function haversine(a, b) {
+  const dLat = (b[1] - a[1]) * DEG, dLon = (b[0] - a[0]) * DEG;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * DEG) * Math.cos(b[1] * DEG) * Math.sin(dLon / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.sqrt(s));
+}
+// Bearing of travel in degrees, 0 = north, 90 = east. Points are [lon, lat].
+function bearing(a, b) {
+  const y = Math.sin((b[0] - a[0]) * DEG) * Math.cos(b[1] * DEG);
+  const x = Math.cos(a[1] * DEG) * Math.sin(b[1] * DEG) - Math.sin(a[1] * DEG) * Math.cos(b[1] * DEG) * Math.cos((b[0] - a[0]) * DEG);
+  return (Math.atan2(y, x) / DEG + 360) % 360;
+}
+// Merge a polyline into segments of roughly `step` metres.
+function segmentize(coords, step = 150) {
+  const segs = [];
+  let start = coords[0], len = 0;
+  for (let i = 1; i < coords.length; i++) {
+    len += haversine(coords[i - 1], coords[i]);
+    if (len >= step || i === coords.length - 1) {
+      if (len > 0) segs.push({ a: start, b: coords[i], len, mid: [(start[0] + coords[i][0]) / 2, (start[1] + coords[i][1]) / 2], hdg: bearing(start, coords[i]) });
+      start = coords[i]; len = 0;
+    }
+  }
+  return segs;
+}
+// Build a wind field from Open-Meteo multi-location hourly data.
+// stations: [{lon, lat, t:[unix s], spd:[m/s], dir:[deg from], gust:[m/s]}]
+// Directions are converted to u/v vectors (direction the air moves toward) so interpolation is correct.
+function makeWindField(stations) {
+  const st = stations.map(s => ({
+    lon: s.lon, lat: s.lat, t: s.t,
+    u: s.spd.map((w, i) => -w * Math.sin(s.dir[i] * DEG)),
+    v: s.spd.map((w, i) => -w * Math.cos(s.dir[i] * DEG)),
+    g: s.gust || s.spd
+  }));
+  function atStation(s, tSec) {
+    const t = s.t;
+    if (tSec <= t[0]) return [s.u[0], s.v[0], s.g[0]];
+    if (tSec >= t[t.length - 1]) { const k = t.length - 1; return [s.u[k], s.v[k], s.g[k]]; }
+    let i = 0; while (t[i + 1] < tSec) i++;
+    const f = (tSec - t[i]) / (t[i + 1] - t[i]);
+    return [s.u[i] + f * (s.u[i + 1] - s.u[i]), s.v[i] + f * (s.v[i + 1] - s.v[i]), s.g[i] + f * (s.g[i + 1] - s.g[i])];
+  }
+  return function windAt(lon, lat, tSec) {
+    let wu = 0, wv = 0, wg = 0, wsum = 0;
+    for (const s of st) {
+      const d = haversine([lon, lat], [s.lon, s.lat]);
+      const [u, v, g] = atStation(s, tSec);
+      if (d < 50) return { u, v, gust: g };
+      const w = 1 / (d * d);
+      wu += w * u; wv += w * v; wg += w * g; wsum += w;
+    }
+    return { u: wu / wsum, v: wv / wsum, gust: wg / wsum };
+  };
+}
+// Components relative to a heading: head > 0 means wind in your face.
+function relWind(w, hdg) {
+  const sx = Math.sin(hdg * DEG), cy = Math.cos(hdg * DEG);
+  const tail = w.u * sx + w.v * cy;
+  return { head: -tail, cross: Math.abs(w.u * cy - w.v * sx) };
+}
+// Steady speed at constant power against an along-track headwind (m/s).
+function speedForPower(p, head) {
+  const m = p.mass, g = 9.81, rho = 1.225;
+  const R = p.crr * m * g, k = 0.5 * rho * p.cda;
+  const need = v => { const va = v + head; return v * (R + k * va * Math.abs(va)); };
+  let lo = 0.5, hi = p.vmax;
+  if (need(hi) <= p.watts) return hi;      // strong tailwind, rider caps speed
+  if (need(lo) >= p.watts) return lo;
+  for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; need(mid) < p.watts ? lo = mid : hi = mid; }
+  return (lo + hi) / 2;
+}
+// Ride a route starting at tStart (unix s). Wind evolves with time as you ride.
+function simulate(segs, windAt, tStart, p) {
+  let t = tStart, dist = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
+  const per = [];
+  for (const s of segs) {
+    const w = windAt(s.mid[0], s.mid[1], t + 0.5 * s.len / 5);
+    const r = relWind(w, s.hdg);
+    const head = r.head * p.heightFactor;
+    const v = speedForPower(p, head);
+    t += s.len / v; dist += s.len;
+    headSum += head * s.len; crossSum += r.cross * p.heightFactor * s.len;
+    maxHead = Math.max(maxHead, head); maxGust = Math.max(maxGust, w.gust);
+    per.push(head);
+  }
+  return { time: t - tStart, dist, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
+}
+// Same route with no wind, as a baseline.
+function calmTime(segs, p) {
+  let t = 0; const v = speedForPower(p, 0);
+  for (const s of segs) t += s.len / v;
+  return t;
+}
+// Point offset sideways from the A→B midpoint, used to coax out more route options.
+function sideVia(a, b, frac) {
+  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const d = haversine(a, b) * frac;
+  const h = (bearing(a, b) + 90) * DEG;
+  const dLat = (d * Math.cos(h)) / R_EARTH / DEG;
+  const dLon = (d * Math.sin(h)) / (R_EARTH * Math.cos(mid[1] * DEG)) / DEG;
+  return [mid[0] + dLon, mid[1] + dLat];
+}
+// Drop near-duplicate routes and wild detours.
+function dedupeRoutes(routes) {
+  routes.sort((x, y) => x.distance - y.distance);
+  const out = [];
+  const shortest = routes.length ? routes[0].distance : 0;
+  for (const r of routes) {
+    if (r.distance > shortest * 1.6) continue;
+    const c = r.coords, m = c[Math.floor(c.length / 2)];
+    const dup = out.some(o => Math.abs(o.distance - r.distance) / r.distance < 0.02 &&
+      haversine(o.coords[Math.floor(o.coords.length / 2)], m) < 300);
+    if (!dup) out.push(r);
+  }
+  return out.slice(0, 5);
+}
+if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, sideVia, dedupeRoutes };
+
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const status = (msg, err) => { $('status').textContent = msg; $('status').className = err ? 'err' : ''; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PRESETS = {
+  casual:  { watts: 90,  mass: 90, cda: 0.60, vmax: 28, crr: 0.007 },
+  commute: { watts: 120, mass: 85, cda: 0.50, vmax: 35, crr: 0.006 },
+  road:    { watts: 170, mass: 80, cda: 0.32, vmax: 45, crr: 0.004 }
+};
+const COLORS = ['#1f7ae0', '#8b5cf6', '#0ea5a4', '#d946ef', '#64748b'];
+const state = { A: null, B: null, out: null, ret: null, view: 'out', layers: [] };
+
+// Remembered settings
+let saved = {}; try { saved = JSON.parse(localStorage.getItem('tailwind') || '{}'); } catch (e) {}
+function applyPreset(name, keepCustom) {
+  const p = PRESETS[name];
+  for (const k of ['watts', 'mass', 'cda', 'vmax']) $(k).value = keepCustom && saved[k] != null ? saved[k] : p[k];
+}
+$('rider').value = saved.rider || 'commute';
+applyPreset($('rider').value, true);
+if (saved.hf) $('hf').value = saved.hf;
+$('rider').onchange = () => { applyPreset($('rider').value); persist(); };
+['watts', 'mass', 'cda', 'vmax', 'hf'].forEach(k => $(k).onchange = persist);
+function persist() {
+  try { localStorage.setItem('tailwind', JSON.stringify({ rider: $('rider').value, watts: $('watts').value, mass: $('mass').value, cda: $('cda').value, vmax: $('vmax').value, hf: $('hf').value, A: state.A, B: state.B })); } catch (e) {}
+}
+function params() {
+  return { watts: +$('watts').value, mass: +$('mass').value, cda: +$('cda').value, crr: PRESETS[$('rider').value].crr, vmax: +$('vmax').value / 3.6, heightFactor: +$('hf').value / 100 };
+}
+
+// Default times: next full hour, back three hours later
+const pad = n => String(n).padStart(2, '0');
+const toLocal = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const now = new Date(); now.setMinutes(0, 0, 0); now.setHours(now.getHours() + 1);
+$('dep').value = toLocal(now); $('ret').value = toLocal(new Date(+now + 3 * 3600e3));
+
+// Map
+if (typeof L === 'undefined') { status('The map library did not load. Open this page from its web address in Safari or Chrome.', true); throw new Error('Leaflet missing'); }
+const map = L.map('map', { zoomControl: false, doubleClickZoom: false }).setView([37.5665, 126.978], 12);
+L.control.zoom({ position: 'bottomleft' }).addTo(map);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap, © CARTO' }).addTo(map);
+const pin = (txt, bg) => L.divIcon({ className: '', html: `<div style="width:28px;height:28px;border-radius:50%;background:${bg};color:#fff;font:700 14px Barlow,sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px #0006">${txt}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
+const markers = { A: null, B: null };
+function setPoint(which, lonlat, label) {
+  state[which] = { ll: lonlat, label };
+  $(which === 'A' ? 'from' : 'to').value = label;
+  if (markers[which]) markers[which].setLatLng([lonlat[1], lonlat[0]]);
+  else markers[which] = L.marker([lonlat[1], lonlat[0]], { icon: pin(which, which === 'A' ? '#11151a' : '#f0641e'), draggable: true, zIndexOffset: 1000 }).addTo(map)
+    .on('dragend', e => { const p = e.target.getLatLng(); setPoint(which, [p.lng, p.lat], fmtLL(p.lng, p.lat)); });
+  persist();
+}
+const fmtLL = (lon, lat) => `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+map.on('click', e => {
+  const ll = [e.latlng.lng, e.latlng.lat];
+  setPoint(!state.A ? 'A' : 'B', ll, fmtLL(...ll));
+  if (state.A && state.B) map.fitBounds(L.latLngBounds([[state.A.ll[1], state.A.ll[0]], [state.B.ll[1], state.B.ll[0]]]).pad(0.3));
+});
+if (saved.A) setPoint('A', saved.A.ll, saved.A.label);
+if (saved.B) setPoint('B', saved.B.ll, saved.B.label);
+if (saved.A && saved.B) map.fitBounds(L.latLngBounds([[saved.A.ll[1], saved.A.ll[0]], [saved.B.ll[1], saved.B.ll[0]]]).pad(0.3));
+
+// Place search (Nominatim)
+function wireSearch(inputId, which) {
+  const inp = $(inputId), box = $(inputId + '-s'); let timer;
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = inp.value.trim(); if (q.length < 2) { box.style.display = 'none'; return; }
+    timer = setTimeout(async () => {
+      try {
+        const c = map.getCenter();
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=ko,en&q=${encodeURIComponent(q)}&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}`);
+        const js = await r.json();
+        box.innerHTML = js.length ? js.map((p, i) => `<button type="button" data-i="${i}">${esc(p.display_name)}</button>`).join('') : '<button type="button" disabled>No matches</button>';
+        box.style.display = 'block';
+        box.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
+          const p = js[+b.dataset.i];
+          setPoint(which, [+p.lon, +p.lat], p.display_name.split(',').slice(0, 2).join(','));
+          box.style.display = 'none'; map.setView([+p.lat, +p.lon], 14);
+        });
+      } catch (e) { box.style.display = 'none'; }
+    }, 400);
+  });
+  inp.addEventListener('blur', () => setTimeout(() => box.style.display = 'none', 200));
+}
+wireSearch('from', 'A'); wireSearch('to', 'B');
+$('swap').onclick = () => { const a = state.A, b = state.B; if (a) setPoint('B', a.ll, a.label); if (b) setPoint('A', b.ll, b.label); };
+
+// Data fetching
+async function osrm(points) {
+  const path = points.map(p => `${p[0].toFixed(6)},${p[1].toFixed(6)}`).join(';');
+  const alt = points.length === 2 ? '&alternatives=3' : '';
+  const r = await fetch(`https://routing.openstreetmap.de/routed-bike/route/v1/driving/${path}?overview=full&geometries=geojson${alt}`);
+  if (!r.ok) throw new Error('routing ' + r.status);
+  const js = await r.json();
+  if (js.code !== 'Ok') return [];
+  return js.routes.map(x => ({ coords: x.geometry.coordinates, distance: x.distance }));
+}
+async function candidates(a, b) {
+  const tries = [osrm([a, b]), osrm([a, sideVia(a, b, 0.22), b]), osrm([a, sideVia(a, b, -0.22), b])];
+  const res = await Promise.allSettled(tries);
+  const all = res.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  if (!all.length) throw new Error('No bike route found between these points.');
+  return dedupeRoutes(all).map((r, i) => ({ ...r, segs: segmentize(r.coords), name: 'Route ' + (i + 1), color: COLORS[i] }));
+}
+async function windField(routes) {
+  // Sample stations along the candidate routes, spaced so that longer rides get more points.
+  const pts = [];
+  const add = p => { if (!pts.some(q => haversine(q, p) < 2500)) pts.push(p); };
+  for (const r of routes) { const n = r.coords.length; for (let f = 0; f <= 1.0001; f += 0.25) add(r.coords[Math.min(n - 1, Math.round(f * (n - 1)))]); }
+  const sel = pts.slice(0, 20);
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${sel.map(p => p[1].toFixed(4)).join(',')}&longitude=${sel.map(p => p[0].toFixed(4)).join(',')}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2m,apparent_temperature,precipitation_probability&wind_speed_unit=ms&timeformat=unixtime&forecast_days=7`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('weather ' + r.status);
+  let js = await r.json(); if (!Array.isArray(js)) js = [js];
+  const stations = js.map((s, i) => ({ lon: sel[i][0], lat: sel[i][1], t: s.hourly.time, spd: s.hourly.wind_speed_10m, dir: s.hourly.wind_direction_10m, gust: s.hourly.wind_gusts_10m, temp: s.hourly.temperature_2m, feel: s.hourly.apparent_temperature, pop: s.hourly.precipitation_probability }));
+  return { windAt: makeWindField(stations), stations, last: stations[0].t[stations[0].t.length - 1] };
+}
+
+// Planning
+function evaluate(routes, wf, tSec, p) {
+  const res = routes.map(r => ({ r, s: simulate(r.segs, wf.windAt, tSec, p), calm: calmTime(r.segs, p) }));
+  res.sort((x, y) => x.s.time - y.s.time);
+  // Departure window: best route time for departures from 2 h earlier to 2 h later
+  const win = [];
+  for (let k = -4; k <= 4; k++) {
+    const t = tSec + k * 1800;
+    win.push({ t, k, time: Math.min(...routes.map(r => simulate(r.segs, wf.windAt, t, p).time)) });
+  }
+  return { res, win, t: tSec };
+}
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  if (!state.A || !state.B) return status('Pick a start and a destination first.', true);
+  const dep = new Date($('dep').value).getTime() / 1000, ret = new Date($('ret').value).getTime() / 1000;
+  if (!(dep > 0) || !(ret > 0)) return status('Set both times.', true);
+  if (ret <= dep) return status('The return time should be after you leave.', true);
+  $('plan').disabled = true;
+  try {
+    status('Finding bike routes…');
+    const [outR, retR] = await Promise.all([candidates(state.A.ll, state.B.ll), candidates(state.B.ll, state.A.ll)]);
+    status('Fetching the wind forecast…');
+    const wf = await windField([...outR, ...retR]);
+    if (ret > wf.last) status('Your return time is past the forecast range, so the last forecast hour is used.', true); else status('');
+    const p = params();
+    state.out = evaluate(outR, wf, dep, p); state.ret = evaluate(retR, wf, ret, p);
+    state.wf = wf; state.p = p; state.sel = { out: 0, ret: 0 };
+    renderCards(); setView('out');
+  } catch (err) { status(err.message.includes('Failed to fetch') ? 'Could not reach the routing or weather service. Check your connection and try again.' : err.message, true); }
+  $('plan').disabled = false;
+};
+
+// Rendering
+const mins = s => Math.round(s / 60);
+const fmtDur = s => { const m = mins(s); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+const km = m => (m / 1000).toFixed(1);
+const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function windWords(h) { const a = Math.abs(h); const s = a < 0.7 ? 'barely any wind along the way' : `${a < 2 ? 'light' : a < 4 ? 'moderate' : 'strong'} ${h > 0 ? 'headwind' : 'tailwind'}`; return s; }
+function windSummary(wf, ll, t) {
+  const w = wf.windAt(ll[0], ll[1], t); const spd = Math.hypot(w.u, w.v);
+  const from = (Math.atan2(-w.u, -w.v) / DEG + 360) % 360;
+  const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return { spd, from, gust: w.gust, name: names[Math.round(from / 45) % 8] };
+}
+function weatherAt(wf, ll, t) {
+  let st = wf.stations[0], best = Infinity;
+  for (const x of wf.stations) { const d = haversine(ll, [x.lon, x.lat]); if (d < best) { best = d; st = x; } }
+  const T = st.t; let i = 0; while (i < T.length - 2 && T[i + 1] < t) i++;
+  const f = Math.max(0, Math.min(1, (t - T[i]) / (T[i + 1] - T[i])));
+  const lerp = a => a && a[i] != null ? a[i] + f * ((a[i + 1] ?? a[i]) - a[i]) : null;
+  return { temp: lerp(st.temp), feel: lerp(st.feel), pop: lerp(st.pop) };
+}
+function arrowSvg(fromDeg) { // arrow points where the air is going
+  return `<svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true"><circle r="16" fill="none" stroke="currentColor" stroke-opacity=".3"/><g transform="rotate(${(fromDeg + 180) % 360})"><path d="M0 -12 L6 2 L1 0 L1 11 L-1 11 L-1 0 L-6 2 Z" fill="currentColor"/></g></svg>`;
+}
+function card(key, title) {
+  const d = state[key], best = d.res[0], shortest = [...d.res].sort((a, b) => a.r.distance - b.r.distance)[0];
+  const ws = windSummary(state.wf, key === 'out' ? state.A.ll : state.B.ll, d.t);
+  const wx = weatherAt(state.wf, key === 'out' ? state.A.ll : state.B.ll, d.t);
+  const wxLine = wx.temp == null ? '' : `<div class="temp"><span class="deg">${Math.round(wx.temp)}°C</span><span>Feels like ${Math.round(wx.feel)}°C${wx.pop != null ? ` · ${Math.round(wx.pop / 5) * 5}% chance of rain` : ''}</span></div>`;
+  const saved = shortest.s.time - best.s.time;
+  let verdict;
+  if (d.res.length === 1) verdict = `Only one sensible bike route here. Expect <b>${windWords(best.s.avgHead)}</b>.`;
+  else if (saved >= 60) verdict = `<b>${best.r.name}</b> beats the shortest route by about <b>${mins(saved)} min</b> thanks to the wind. Expect ${windWords(best.s.avgHead)}.`;
+  else if (best === shortest) verdict = `The shortest route, <b>${best.r.name}</b>, is also the best one for this wind. Expect ${windWords(best.s.avgHead)}.`;
+  else verdict = `<b>${best.r.name}</b> is quickest by a hair, so pick whichever you prefer. Expect ${windWords(best.s.avgHead)}.`;
+  const rows = d.res.map((x, i) => `<tr class="pick ${i === 0 ? 'best' : ''}" data-k="${key}" data-i="${i}"><td><span class="dot" style="background:${x.r.color}"></span>${x.r.name}${i === 0 ? ' ✓' : ''}</td><td class="n">${km(x.r.distance)} km</td><td class="n">${fmtDur(x.s.time)}</td><td class="n">${x.s.avgHead >= 0 ? '+' : ''}${x.s.avgHead.toFixed(1)} m/s</td><td class="n">${(x.s.time - x.calm) >= 0 ? '+' : ''}${mins(x.s.time - x.calm)} min</td></tr>`).join('');
+  const top = Math.min(...d.win.map(w => w.time)), maxT = Math.max(...d.win.map(w => w.time)), minT = Math.min(top, maxT - 60);
+  const bars = d.win.map(w => `<div class="${w.k === 0 ? 'cur' : w.time === top ? 'top' : ''}" style="height:${18 + 82 * (w.time - minT) / Math.max(1, maxT - minT)}%" title="Leave ${clock(w.t)}: ${fmtDur(w.time)}"></div>`).join('');
+  const ticks = d.win.map(w => `<span>${w.k % 2 === 0 ? clock(w.t) : ''}</span>`).join('');
+  const bestWin = d.win.find(w => w.time === top);
+  const winNote = bestWin.k === 0 || d.win.find(w => w.k === 0).time - top < 60 ? 'Your chosen time is about as good as it gets.' : `Leaving at <b>${clock(bestWin.t)}</b> would save about ${mins(d.win.find(w => w.k === 0).time - top)} min.`;
+  return `<article class="card"><h2>${title} · ${clock(d.t)}</h2>
+    <div class="big">${fmtDur(best.s.time)}</div>
+    <p class="verdict">${verdict}</p>
+    ${wxLine}
+    <div class="wind">${arrowSvg(ws.from)}<span>Wind from the ${ws.name}, ${ws.spd.toFixed(1)} m/s at 10 m, gusts to ${ws.gust.toFixed(0)} m/s</span></div>
+    <div class="scroll"><table><thead><tr><th>Route</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Headwind</th><th class="n">vs calm</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="win"><h3>Shorter bars mean a faster ride. ${winNote}</h3><div class="bars">${bars}</div><div class="ticks">${ticks}</div></div>
+  </article>`;
+}
+function renderCards() {
+  $('cards').innerHTML = card('out', 'Going') + card('ret', 'Coming back');
+  $('cards').querySelectorAll('tr.pick').forEach(tr => tr.onclick = () => { state.sel[tr.dataset.k] = +tr.dataset.i; setView(tr.dataset.k); });
+}
+function headColor(h) { // blue tailwind, grey neutral, orange headwind
+  const t = Math.max(-1, Math.min(1, h / 4));
+  const mix = (a, b, f) => a.map((v, i) => Math.round(v + (b[i] - v) * f));
+  const c = t < 0 ? mix([201, 206, 214], [31, 122, 224], -t) : mix([201, 206, 214], [240, 100, 30], t);
+  return `rgb(${c})`;
+}
+function setView(v) {
+  state.view = v;
+  $('t-out').setAttribute('aria-pressed', v === 'out'); $('t-ret').setAttribute('aria-pressed', v === 'ret');
+  state.layers.forEach(l => map.removeLayer(l)); state.layers = [];
+  const d = state[v]; if (!d) return;
+  const selI = state.sel[v];
+  d.res.forEach((x, i) => { if (i !== selI) state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: x.r.color, weight: 4, opacity: 0.45, dashArray: '6 6' }).addTo(map)); });
+  const x = d.res[selI];
+  state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: '#000', weight: 10, opacity: 0.25 }).addTo(map));
+  x.r.segs.forEach((s, i) => state.layers.push(L.polyline([[s.a[1], s.a[0]], [s.b[1], s.b[0]]], { color: headColor(x.s.per[i]), weight: 6, opacity: 1 }).addTo(map)));
+  for (const st of state.wf.stations) {
+    const ws = windSummary(state.wf, [st.lon, st.lat], d.t);
+    state.layers.push(L.marker([st.lat, st.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div style="color:#11151a;background:#fffc;border-radius:50%;width:34px;height:34px;opacity:.85">${arrowSvg(ws.from)}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }) }).addTo(map));
+  }
+  map.fitBounds(L.polyline(x.r.coords.map(c => [c[1], c[0]])).getBounds().pad(0.15));
+}
+$('t-out').onclick = () => state.out && setView('out');
+$('t-ret').onclick = () => state.ret && setView('ret');
+}
+</script>
+</body>
+</html>
