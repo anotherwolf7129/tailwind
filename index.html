@@ -106,7 +106,7 @@ footer a{color:inherit}
   </div>
   <p>The model holds your effort constant and works out how fast you'd go on each stretch given the wind along it, so a route's time already accounts for headwinds slowing you and tailwinds helping. Forecast wind is measured 10 m up. Near the ground, among buildings and trees, it's usually weaker, which is what the rider height setting is for. Hills aren't included yet.</p>
 </details>
-<footer>Wind from <a href="https://open-meteo.com/">Open-Meteo</a>. Bike routing from the <a href="https://routing.openstreetmap.de/">FOSSGIS OSRM server</a>. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, tiles © <a href="https://carto.com/attributions">CARTO</a>.</footer>
+<footer>Wind from <a href="https://open-meteo.com/">Open-Meteo</a>. Bike routing from the <a href="https://routing.openstreetmap.de/">FOSSGIS OSRM server</a>. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors.</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
@@ -274,7 +274,14 @@ $('dep').value = toLocal(now); $('ret').value = toLocal(new Date(+now + 3 * 3600
 if (typeof L === 'undefined') { status('The map library did not load. Open this page from its web address in Safari or Chrome.', true); throw new Error('Leaflet missing'); }
 const map = L.map('map', { zoomControl: false, doubleClickZoom: false }).setView([37.5665, 126.978], 12);
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap, © CARTO' }).addTo(map);
+// OpenStreetMap standard tiles (no key needed). If they fail repeatedly, fall back to Esri street tiles.
+const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+let tileErrors = 0;
+osm.on('tileerror', () => {
+  if (++tileErrors !== 6) return;
+  map.removeLayer(osm);
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles © Esri' }).addTo(map);
+});
 const pin = (txt, bg) => L.divIcon({ className: '', html: `<div style="width:28px;height:28px;border-radius:50%;background:${bg};color:#fff;font:700 14px Barlow,sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px #0006">${txt}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
 const markers = { A: null, B: null };
 function setPoint(which, lonlat, label) {

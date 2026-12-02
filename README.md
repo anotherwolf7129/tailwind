@@ -32,4 +32,4 @@ Then open http://localhost:8000.
 - Wind forecast: [Open-Meteo](https://open-meteo.com/)
 - Bike routing: [FOSSGIS OSRM](https://routing.openstreetmap.de/)
 - Place search: [Nominatim](https://nominatim.org/)
-- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, tiles © [CARTO](https://carto.com/attributions)
+- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, map tiles from the [OpenStreetMap tile server](https://operations.osmfoundation.org/policies/tiles/)
