@@ -233,14 +233,18 @@ function calmTime(segs, p) {
   return t;
 }
 // Attach rise and grade to each segment from an elevation lookup (metres).
-// Grades are clamped because a 90 m terrain model can't resolve short ramps or bridges.
-function applyElevation(segs, elevAt) {
-  for (const s of segs) {
-    const za = elevAt(s.a), zb = elevAt(s.b);
-    if (za == null || zb == null) { s.dz = 0; s.grade = 0; continue; }
-    s.dz = zb - za;
-    s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len));
-  }
+// A 90 m terrain model is noisy where a road runs along the foot of a slope, and every wobble
+// would count as climbing, so the profile is smoothed over about 750 m first. Grades are then
+// clamped because the model can't resolve short ramps or bridges either.
+function applyElevation(segs, elevAt, half = 2) {
+  const pts = [segs[0].a, ...segs.map(s => s.b)];
+  let raw = pts.map(c => elevAt(c));
+  const known = raw.filter(z => z != null);
+  if (!known.length) { for (const s of segs) { s.dz = 0; s.grade = 0; } return segs; }
+  let last = known[0];
+  raw = raw.map(z => (z == null ? last : (last = z)));
+  const z = raw.map((_, i) => { let sum = 0, n = 0; for (let j = Math.max(0, i - half); j <= Math.min(raw.length - 1, i + half); j++) { sum += raw[j]; n++; } return sum / n; });
+  segs.forEach((s, i) => { s.dz = z[i + 1] - z[i]; s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len)); });
   return segs;
 }
 // Point at a distance (m) and bearing (deg) from a [lon, lat] point.
