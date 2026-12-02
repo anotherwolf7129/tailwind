@@ -62,10 +62,10 @@ function relWind(w, hdg) {
   const tail = w.u * sx + w.v * cy;
   return { head: -tail, cross: Math.abs(w.u * cy - w.v * sx) };
 }
-// Steady speed at constant power against an along-track headwind (m/s).
-function speedForPower(p, head) {
-  const m = p.mass, g = 9.81, rho = 1.225;
-  const R = p.crr * m * g, k = 0.5 * rho * p.cda;
+// Steady speed at constant power against an along-track headwind (m/s) on a grade (rise/run).
+function speedForPower(p, head, grade = 0) {
+  const m = p.mass, g = 9.81, rho = 1.225, th = Math.atan(grade);
+  const R = p.crr * m * g * Math.cos(th) + m * g * Math.sin(th), k = 0.5 * rho * p.cda;
   const need = v => { const va = v + head; return v * (R + k * va * Math.abs(va)); };
   let lo = 0.5, hi = p.vmax;
   if (need(hi) <= p.watts) return hi;      // strong tailwind, rider caps speed
@@ -75,25 +75,55 @@ function speedForPower(p, head) {
 }
 // Ride a route starting at tStart (unix s). Wind evolves with time as you ride.
 function simulate(segs, windAt, tStart, p) {
-  let t = tStart, dist = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
+  let t = tStart, dist = 0, climb = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
   const per = [];
   for (const s of segs) {
     const w = windAt(s.mid[0], s.mid[1], t + 0.5 * s.len / 5);
     const r = relWind(w, s.hdg);
     const head = r.head * p.heightFactor;
-    const v = speedForPower(p, head);
-    t += s.len / v; dist += s.len;
+    const v = speedForPower(p, head, s.grade || 0);
+    t += s.len / v; dist += s.len; if (s.dz > 0) climb += s.dz;
     headSum += head * s.len; crossSum += r.cross * p.heightFactor * s.len;
     maxHead = Math.max(maxHead, head); maxGust = Math.max(maxGust, w.gust);
     per.push(head);
   }
-  return { time: t - tStart, dist, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
+  return { time: t - tStart, dist, climb, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
 }
-// Same route with no wind, as a baseline.
+// Same route (hills included) with no wind, as a baseline.
 function calmTime(segs, p) {
-  let t = 0; const v = speedForPower(p, 0);
-  for (const s of segs) t += s.len / v;
+  let t = 0;
+  for (const s of segs) t += s.len / speedForPower(p, 0, s.grade || 0);
   return t;
+}
+// Attach rise and grade to each segment from an elevation lookup (metres).
+// Grades are clamped because a 90 m terrain model can't resolve short ramps or bridges.
+function applyElevation(segs, elevAt) {
+  for (const s of segs) {
+    const za = elevAt(s.a), zb = elevAt(s.b);
+    if (za == null || zb == null) { s.dz = 0; s.grade = 0; continue; }
+    s.dz = zb - za;
+    s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len));
+  }
+  return segs;
+}
+// Point at a distance (m) and bearing (deg) from a [lon, lat] point.
+function destPoint(a, brg, d) {
+  const dr = d / R_EARTH, b = brg * DEG, la = a[1] * DEG, lo = a[0] * DEG;
+  const la2 = Math.asin(Math.sin(la) * Math.cos(dr) + Math.cos(la) * Math.sin(dr) * Math.cos(b));
+  const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(dr) * Math.cos(la), Math.cos(dr) - Math.sin(la) * Math.sin(la2));
+  return [lo2 / DEG, la2 / DEG];
+}
+// Two turning points that make a rough triangle of the requested length, heading out at `brg`.
+// Roads wind, so the straight-line triangle is shrunk by a typical detour factor of 1.3.
+function loopWaypoints(a, lengthM, brg) {
+  const side = lengthM / (3 * 1.3);
+  return [destPoint(a, brg, side), destPoint(a, brg + 60, side)];
+}
+// Positive when a closed [lon, lat] ring runs counter-clockwise on the map.
+function signedArea(coords) {
+  let s = 0;
+  for (let i = 0; i < coords.length - 1; i++) s += coords[i][0] * coords[i + 1][1] - coords[i + 1][0] * coords[i][1];
+  return s / 2;
 }
 // Point offset sideways from the A→B midpoint, used to coax out more route options.
 function sideVia(a, b, frac) {
@@ -118,4 +148,4 @@ function dedupeRoutes(routes) {
   }
   return out.slice(0, 5);
 }
-if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, sideVia, dedupeRoutes };
+if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, applyElevation, destPoint, loopWaypoints, signedArea, sideVia, dedupeRoutes };

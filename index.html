@@ -32,6 +32,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid 
 .go{background:var(--ink);color:var(--bg);border:0;font-weight:600;cursor:pointer}
 .go:disabled{opacity:.5;cursor:wait}
 .row{display:flex;gap:8px}
+.trip{display:flex;gap:6px;padding:4px max(4vw,16px) 2px;flex-wrap:wrap}
+.trip button{width:auto;min-height:40px;font-size:14px;font-weight:600;cursor:pointer;border-radius:999px;padding:6px 16px}
+.trip button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+[hidden]{display:none!important}
+.dir{display:inline-block;padding:1px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:13px;font-weight:600}
 .pickbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:2px max(4vw,16px) 10px;font-size:14px;color:var(--mute)}
 .mode{width:auto;min-height:40px;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:7px;padding:6px 12px}
 .mode i{font-style:normal;color:#fff;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px}
@@ -59,6 +64,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid 
 .wind{display:flex;align-items:center;gap:10px;margin:8px 0 14px;font-size:14px;color:var(--mute)}
 .wind svg{flex:none}
 .temp{display:flex;align-items:baseline;gap:10px;margin-top:4px;color:var(--mute);font-size:14px;flex-wrap:wrap}.temp .deg{font:700 24px 'Barlow Semi Condensed',Barlow,sans-serif;color:var(--ink)}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}.card{min-width:0;overflow:hidden}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th{font-weight:500;color:var(--mute);text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
 td{padding:7px 4px;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -84,11 +90,16 @@ footer a{color:inherit}
 <body>
 <header><h1>Tailwind</h1><p>Picks the bike route with the least wind in your face, going out and coming back, using live forecasts.</p></header>
 
+<div class="trip" role="group" aria-label="Trip type">
+  <button type="button" id="trip-ab" aria-pressed="true">There and back</button>
+  <button type="button" id="trip-loop" aria-pressed="false">Loop ride</button>
+</div>
 <form class="ctl" id="form">
   <div class="field"><label for="from">Start</label><input id="from" autocomplete="off" placeholder="Search or tap the map"><div class="sugg" id="from-s"></div></div>
-  <div class="field"><label for="to">Destination</label><input id="to" autocomplete="off" placeholder="Search or tap the map"><div class="sugg" id="to-s"></div></div>
+  <div class="field" id="f-to"><label for="to">Destination</label><input id="to" autocomplete="off" placeholder="Search or tap the map"><div class="sugg" id="to-s"></div></div>
   <div><label for="dep">Leaving at</label><input id="dep" type="datetime-local"></div>
-  <div><label for="ret">Heading back at</label><input id="ret" type="datetime-local"></div>
+  <div id="f-ret"><label for="ret">Heading back at</label><input id="ret" type="datetime-local"></div>
+  <div id="f-len" hidden><label for="len">Loop length (km)</label><input id="len" type="number" min="3" max="150" step="1" value="20" inputmode="numeric"></div>
   <div><label for="rider">Rider</label><select id="rider"><option value="casual">Casual, upright bike</option><option value="commute" selected>Commuter</option><option value="road">Road bike, tucked</option></select></div>
   <div><label>&nbsp;</label><div class="row"><button type="button" id="swap" style="width:auto" aria-label="Swap start and destination">⇅</button><button class="go" id="plan">Find best routes</button></div></div>
 </form>
@@ -188,10 +199,10 @@ function relWind(w, hdg) {
   const tail = w.u * sx + w.v * cy;
   return { head: -tail, cross: Math.abs(w.u * cy - w.v * sx) };
 }
-// Steady speed at constant power against an along-track headwind (m/s).
-function speedForPower(p, head) {
-  const m = p.mass, g = 9.81, rho = 1.225;
-  const R = p.crr * m * g, k = 0.5 * rho * p.cda;
+// Steady speed at constant power against an along-track headwind (m/s) on a grade (rise/run).
+function speedForPower(p, head, grade = 0) {
+  const m = p.mass, g = 9.81, rho = 1.225, th = Math.atan(grade);
+  const R = p.crr * m * g * Math.cos(th) + m * g * Math.sin(th), k = 0.5 * rho * p.cda;
   const need = v => { const va = v + head; return v * (R + k * va * Math.abs(va)); };
   let lo = 0.5, hi = p.vmax;
   if (need(hi) <= p.watts) return hi;      // strong tailwind, rider caps speed
@@ -201,25 +212,55 @@ function speedForPower(p, head) {
 }
 // Ride a route starting at tStart (unix s). Wind evolves with time as you ride.
 function simulate(segs, windAt, tStart, p) {
-  let t = tStart, dist = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
+  let t = tStart, dist = 0, climb = 0, headSum = 0, crossSum = 0, maxHead = -99, maxGust = 0;
   const per = [];
   for (const s of segs) {
     const w = windAt(s.mid[0], s.mid[1], t + 0.5 * s.len / 5);
     const r = relWind(w, s.hdg);
     const head = r.head * p.heightFactor;
-    const v = speedForPower(p, head);
-    t += s.len / v; dist += s.len;
+    const v = speedForPower(p, head, s.grade || 0);
+    t += s.len / v; dist += s.len; if (s.dz > 0) climb += s.dz;
     headSum += head * s.len; crossSum += r.cross * p.heightFactor * s.len;
     maxHead = Math.max(maxHead, head); maxGust = Math.max(maxGust, w.gust);
     per.push(head);
   }
-  return { time: t - tStart, dist, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
+  return { time: t - tStart, dist, climb, avgHead: headSum / dist, avgCross: crossSum / dist, maxHead, maxGust, per, avgSpeed: dist / (t - tStart) };
 }
-// Same route with no wind, as a baseline.
+// Same route (hills included) with no wind, as a baseline.
 function calmTime(segs, p) {
-  let t = 0; const v = speedForPower(p, 0);
-  for (const s of segs) t += s.len / v;
+  let t = 0;
+  for (const s of segs) t += s.len / speedForPower(p, 0, s.grade || 0);
   return t;
+}
+// Attach rise and grade to each segment from an elevation lookup (metres).
+// Grades are clamped because a 90 m terrain model can't resolve short ramps or bridges.
+function applyElevation(segs, elevAt) {
+  for (const s of segs) {
+    const za = elevAt(s.a), zb = elevAt(s.b);
+    if (za == null || zb == null) { s.dz = 0; s.grade = 0; continue; }
+    s.dz = zb - za;
+    s.grade = Math.max(-0.12, Math.min(0.12, s.dz / s.len));
+  }
+  return segs;
+}
+// Point at a distance (m) and bearing (deg) from a [lon, lat] point.
+function destPoint(a, brg, d) {
+  const dr = d / R_EARTH, b = brg * DEG, la = a[1] * DEG, lo = a[0] * DEG;
+  const la2 = Math.asin(Math.sin(la) * Math.cos(dr) + Math.cos(la) * Math.sin(dr) * Math.cos(b));
+  const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(dr) * Math.cos(la), Math.cos(dr) - Math.sin(la) * Math.sin(la2));
+  return [lo2 / DEG, la2 / DEG];
+}
+// Two turning points that make a rough triangle of the requested length, heading out at `brg`.
+// Roads wind, so the straight-line triangle is shrunk by a typical detour factor of 1.3.
+function loopWaypoints(a, lengthM, brg) {
+  const side = lengthM / (3 * 1.3);
+  return [destPoint(a, brg, side), destPoint(a, brg + 60, side)];
+}
+// Positive when a closed [lon, lat] ring runs counter-clockwise on the map.
+function signedArea(coords) {
+  let s = 0;
+  for (let i = 0; i < coords.length - 1; i++) s += coords[i][0] * coords[i + 1][1] - coords[i + 1][0] * coords[i][1];
+  return s / 2;
 }
 // Point offset sideways from the A→B midpoint, used to coax out more route options.
 function sideVia(a, b, frac) {
@@ -244,7 +285,7 @@ function dedupeRoutes(routes) {
   }
   return out.slice(0, 5);
 }
-if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, sideVia, dedupeRoutes };
+if (typeof module !== 'undefined') module.exports = { haversine, bearing, segmentize, makeWindField, relWind, speedForPower, simulate, calmTime, applyElevation, destPoint, loopWaypoints, signedArea, sideVia, dedupeRoutes };
 
 </script>
 <script>
@@ -257,7 +298,7 @@ const PRESETS = {
   commute: { watts: 120, mass: 85, cda: 0.50, vmax: 35, crr: 0.006 },
   road:    { watts: 170, mass: 80, cda: 0.32, vmax: 45, crr: 0.004 }
 };
-const COLORS = ['#1f7ae0', '#8b5cf6', '#0ea5a4', '#d946ef', '#64748b'];
+const COLORS = ['#1f7ae0', '#8b5cf6', '#0ea5a4', '#d946ef', '#64748b', '#b45309'];
 const state = { A: null, B: null, out: null, ret: null, view: 'out', layers: [] };
 
 // Remembered settings
@@ -272,7 +313,7 @@ if (saved.hf) $('hf').value = saved.hf;
 $('rider').onchange = () => { applyPreset($('rider').value); persist(); };
 ['watts', 'mass', 'cda', 'vmax', 'hf'].forEach(k => $(k).onchange = persist);
 function persist() {
-  try { localStorage.setItem('tailwind', JSON.stringify({ rider: $('rider').value, watts: $('watts').value, mass: $('mass').value, cda: $('cda').value, vmax: $('vmax').value, hf: $('hf').value, A: state.A, B: state.B })); } catch (e) {}
+  try { localStorage.setItem('tailwind', JSON.stringify({ rider: $('rider').value, watts: $('watts').value, mass: $('mass').value, cda: $('cda').value, vmax: $('vmax').value, hf: $('hf').value, A: state.A, B: state.B, trip: state.trip, len: $('len').value })); } catch (e) {}
 }
 function params() {
   return { watts: +$('watts').value, mass: +$('mass').value, cda: +$('cda').value, crr: PRESETS[$('rider').value].crr, vmax: +$('vmax').value / 3.6, heightFactor: +$('hf').value / 100 };
@@ -316,7 +357,7 @@ $('m-B').onclick = () => setMode('B');
 map.on('click', e => {
   const ll = [e.latlng.lng, e.latlng.lat], which = state.mode || 'A';
   setPoint(which, ll, fmtLL(...ll));
-  if (which === 'A') setMode('B');   // after the start, the next tap sets the destination
+  if (which === 'A' && state.trip !== 'loop') setMode('B');   // after the start, the next tap sets the destination
   if (which === 'B' && state.A) map.fitBounds(L.latLngBounds([[state.A.ll[1], state.A.ll[0]], [state.B.ll[1], state.B.ll[0]]]).pad(0.3));
 });
 if (saved.A) setPoint('A', saved.A.ll, saved.A.label);
@@ -340,7 +381,7 @@ function wireSearch(inputId, which) {
           const p = js[+b.dataset.i];
           setPoint(which, [+p.lon, +p.lat], p.display_name.split(',').slice(0, 2).join(','));
           box.style.display = 'none'; map.setView([+p.lat, +p.lon], 14);
-          if (which === 'A') setMode('B');
+          if (which === 'A' && state.trip !== 'loop') setMode('B');
         });
       } catch (e) { box.style.display = 'none'; }
     }, 400);
@@ -349,6 +390,8 @@ function wireSearch(inputId, which) {
 }
 wireSearch('from', 'A'); wireSearch('to', 'B');
 setMode(state.A && !state.B ? 'B' : 'A');
+if (saved.len) $('len').value = saved.len;
+setTrip(saved.trip === 'loop' ? 'loop' : 'ab');
 $('from').addEventListener('focus', () => setMode('A'));
 $('to').addEventListener('focus', () => setMode('B'));
 $('locate').onclick = () => {
@@ -394,6 +437,63 @@ async function windField(routes) {
 }
 
 // Planning
+// Trip type: there and back (A to B, then B to A) or a loop from the start
+function setTrip(t) {
+  state.trip = t;
+  $('trip-ab').setAttribute('aria-pressed', t === 'ab'); $('trip-loop').setAttribute('aria-pressed', t === 'loop');
+  const loop = t === 'loop';
+  $('f-to').hidden = loop; $('f-ret').hidden = loop; $('f-len').hidden = !loop;
+  $('m-B').hidden = loop; $('swap').hidden = loop;
+  document.querySelector('.tabs').hidden = loop;
+  $('plan').textContent = loop ? 'Find best loop' : 'Find best routes';
+  if (markers.B) loop ? map.removeLayer(markers.B) : markers.B.addTo(map);
+  if (loop) setMode('A');
+  persist();
+}
+$('trip-ab').onclick = () => setTrip('ab');
+$('trip-loop').onclick = () => setTrip('loop');
+
+// Elevation from Open-Meteo (Copernicus GLO-90), 100 points per request, cached across plans
+const elevCache = new Map();
+const ekey = c => c[0].toFixed(4) + ',' + c[1].toFixed(4);
+async function addElevation(routes) {
+  const need = [];
+  for (const r of routes) for (const sg of r.segs) for (const c of [sg.a, sg.b]) { const k = ekey(c); if (!elevCache.has(k)) { elevCache.set(k, null); need.push(c); } }
+  const batches = [];
+  for (let i = 0; i < need.length; i += 100) batches.push(need.slice(i, i + 100));
+  await Promise.all(batches.map(async b => {
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${b.map(c => c[1].toFixed(4)).join(',')}&longitude=${b.map(c => c[0].toFixed(4)).join(',')}`);
+      const js = await r.json();
+      (js.elevation || []).forEach((z, i) => elevCache.set(ekey(b[i]), z));
+    } catch (e) { /* leave these points flat */ }
+  }));
+  for (const r of routes) applyElevation(r.segs, c => elevCache.get(ekey(c)));
+}
+
+// Loop candidates: rough triangles heading out in six directions, each ridden both ways
+const DIRS = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'];
+const dirName = b => DIRS[Math.round(((b % 360) + 360) % 360 / 45) % 8];
+async function loopCandidates(a, lengthM) {
+  const heads = [0, 60, 120, 180, 240, 300];
+  const res = await Promise.allSettled(heads.map(h => osrm([a, ...loopWaypoints(a, lengthM, h), a]).then(r => r[0] && { ...r[0], head: h })));
+  let loops = res.map(r => r.status === 'fulfilled' ? r.value : null).filter(Boolean);
+  if (!loops.length) throw new Error('No loop could be routed from this start. Try another start point or length.');
+  // drop loops that came back nearly identical
+  loops = loops.filter((l, i) => !loops.slice(0, i).some(o => Math.abs(o.distance - l.distance) / l.distance < 0.03 && haversine(o.coords[Math.floor(o.coords.length / 3)], l.coords[Math.floor(l.coords.length / 3)]) < 400));
+  const out = [];
+  loops.forEach((l, i) => {
+    const ccw = signedArea(l.coords) > 0;
+    for (const rev of [false, true]) {
+      const coords = rev ? [...l.coords].reverse() : l.coords;
+      const cw = rev ? ccw : !ccw;
+      out.push({ coords, distance: l.distance, segs: segmentize(coords), loop: i, rev, color: COLORS[i % COLORS.length],
+        name: 'Loop ' + (i + 1), dir: cw ? 'clockwise' : 'counter‑clockwise', firstLeg: dirName(bearing(coords[0], coords[Math.min(coords.length - 1, Math.floor(coords.length / 6))])) });
+    }
+  });
+  return out;
+}
+
 function evaluate(routes, wf, tSec, p) {
   const res = routes.map(r => ({ r, s: simulate(r.segs, wf.windAt, tSec, p), calm: calmTime(r.segs, p) }));
   res.sort((x, y) => x.s.time - y.s.time);
@@ -407,6 +507,7 @@ function evaluate(routes, wf, tSec, p) {
 }
 $('form').onsubmit = async e => {
   e.preventDefault();
+  if (state.trip === 'loop') return planLoop();
   if (!state.A || !state.B) return status('Pick a start and a destination first.', true);
   const dep = new Date($('dep').value).getTime() / 1000, ret = new Date($('ret').value).getTime() / 1000;
   if (!(dep > 0) || !(ret > 0)) return status('Set both times.', true);
@@ -415,8 +516,8 @@ $('form').onsubmit = async e => {
   try {
     status('Finding bike routes…');
     const [outR, retR] = await Promise.all([candidates(state.A.ll, state.B.ll), candidates(state.B.ll, state.A.ll)]);
-    status('Fetching the wind forecast…');
-    const wf = await windField([...outR, ...retR]);
+    status('Fetching the wind forecast and terrain…');
+    const [wf] = await Promise.all([windField([...outR, ...retR]), addElevation([...outR, ...retR])]);
     if (ret > wf.last) status('Your return time is past the forecast range, so the last forecast hour is used.', true); else status('');
     const p = params();
     state.out = evaluate(outR, wf, dep, p); state.ret = evaluate(retR, wf, ret, p);
@@ -425,6 +526,26 @@ $('form').onsubmit = async e => {
   } catch (err) { status(err.message.includes('Failed to fetch') ? 'Could not reach the routing or weather service. Check your connection and try again.' : err.message, true); }
   $('plan').disabled = false;
 };
+
+async function planLoop() {
+  if (!state.A) return status('Pick a start point first.', true);
+  const dep = new Date($('dep').value).getTime() / 1000, len = +$('len').value;
+  if (!(dep > 0)) return status('Set when you leave.', true);
+  if (!(len >= 3 && len <= 150)) return status('Pick a loop length between 3 and 150 km.', true);
+  $('plan').disabled = true;
+  try {
+    status('Finding loops…');
+    const loops = await loopCandidates(state.A.ll, len * 1000);
+    status('Fetching the wind forecast and terrain…');
+    const [wf] = await Promise.all([windField(loops), addElevation(loops)]);
+    status('');
+    const p = params();
+    state.out = evaluate(loops, wf, dep, p); state.ret = null;
+    state.wf = wf; state.p = p; state.sel = { out: 0 };
+    renderCards(); setView('out');
+  } catch (err) { status(err.message.includes('Failed to fetch') ? 'Could not reach the routing or weather service. Check your connection and try again.' : err.message, true); }
+  $('plan').disabled = false;
+}
 
 // Rendering
 const mins = s => Math.round(s / 60);
@@ -449,6 +570,44 @@ function weatherAt(wf, ll, t) {
 function arrowSvg(fromDeg) { // arrow points where the air is going
   return `<svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true"><circle r="16" fill="none" stroke="currentColor" stroke-opacity=".3"/><g transform="rotate(${(fromDeg + 180) % 360})"><path d="M0 -12 L6 2 L1 0 L1 11 L-1 11 L-1 0 L-6 2 Z" fill="currentColor"/></g></svg>`;
 }
+function climbNote(x) {
+  const c = Math.round(x.s.climb);
+  return c < 15 ? 'Pretty much flat.' : `About ${c} m of climbing on the way.`;
+}
+function loopCard() {
+  const d = state.out, best = d.res[0];
+  const other = d.res.find(x => x.r.loop === best.r.loop && x.r.rev !== best.r.rev);
+  const ws = windSummary(state.wf, state.A.ll, d.t), wx = weatherAt(state.wf, state.A.ll, d.t);
+  const half = Math.floor(best.s.per.length / 2), avg = a => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+  const h1 = avg(best.s.per.slice(0, half)), h2 = avg(best.s.per.slice(half));
+  let shape;
+  if (Math.abs(h1 - h2) < 0.5) shape = 'The wind treats both halves about the same.';
+  else if (h1 > h2) shape = 'The harder, windier half comes first and the wind helps you home.';
+  else shape = 'The wind helps you out but is against you on the way back, so save some legs.';
+  const flip = other ? other.s.time - best.s.time : 0;
+  const verdict = `Ride <b>${best.r.name} ${best.r.dir}</b>, heading out to the <b>${best.r.firstLeg}</b>. ${shape} ${flip >= 60 ? `Riding it the other way round would take about ${mins(flip)} min longer.` : 'Direction barely matters for this loop today.'}`;
+  const wxLine = wx.temp == null ? '' : `<div class="temp"><span class="deg">${Math.round(wx.temp)}°C</span><span>Feels like ${Math.round(wx.feel)}°C${wx.pop != null ? ` · ${Math.round(wx.pop / 5) * 5}% chance of rain` : ''}</span></div>`;
+  // one row per loop, in its better direction, with what the other direction would cost
+  const seen = new Set(), rows = d.res.map((x, i) => {
+    if (seen.has(x.r.loop)) return '';
+    seen.add(x.r.loop);
+    const o = d.res.find(y => y.r.loop === x.r.loop && y.r.rev !== x.r.rev), dlt = o ? mins(o.s.time - x.s.time) : 0;
+    return `<tr class="pick ${i === 0 ? 'best' : ''}" data-k="out" data-i="${i}"><td><span class="dot" style="background:${x.r.color}"></span>${x.r.name}${i === 0 ? ' ✓' : ''}</td><td><span class="dir">${x.r.dir}</span></td><td class="n">${km(x.r.distance)} km</td><td class="n">${Math.round(x.s.climb)} m</td><td class="n">${fmtDur(x.s.time)}</td><td class="n">${(x.s.time - x.calm) >= 0 ? '+' : ''}${mins(x.s.time - x.calm)} min</td><td class="n">${dlt > 0 ? '+' + dlt + ' min' : 'same'}</td></tr>`;
+  }).join('');
+  const top = Math.min(...d.win.map(w => w.time)), maxT = Math.max(...d.win.map(w => w.time)), minT = Math.min(top, maxT - 60);
+  const flat = maxT - top < 60, bars = d.win.map(w => `<div class="${w.k === 0 ? 'cur' : !flat && w.time === top ? 'top' : ''}" style="height:${flat ? 50 : 18 + 82 * (w.time - minT) / Math.max(1, maxT - minT)}%" title="Leave ${clock(w.t)}: ${fmtDur(w.time)}"></div>`).join('');
+  const ticks = d.win.map(w => `<span>${w.k % 2 === 0 ? clock(w.t) : ''}</span>`).join('');
+  const bestWin = d.win.find(w => w.time === top), cur = d.win.find(w => w.k === 0);
+  const winNote = bestWin.k === 0 || cur.time - top < 60 ? 'Your chosen time is about as good as it gets.' : `Leaving at <b>${clock(bestWin.t)}</b> would save about ${mins(cur.time - top)} min.`;
+  return `<article class="card" style="grid-column:1/-1"><h2>Loop · leaving ${clock(d.t)}</h2>
+    <div class="big">${fmtDur(best.s.time)}</div>
+    <p class="verdict">${verdict} ${climbNote(best)}</p>
+    ${wxLine}
+    <div class="wind">${arrowSvg(ws.from)}<span>Wind from the ${ws.name}, ${ws.spd.toFixed(1)} m/s at 10 m, gusts to ${ws.gust.toFixed(0)} m/s</span></div>
+    <div class="scroll"><table><thead><tr><th>Loop</th><th>Direction</th><th class="n">Distance</th><th class="n">Climb</th><th class="n">Time</th><th class="n">Wind cost</th><th class="n">Other way</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="win"><h3>Shorter bars mean a faster ride. ${winNote}</h3><div class="bars">${bars}</div><div class="ticks">${ticks}</div></div>
+  </article>`;
+}
 function card(key, title) {
   const d = state[key], best = d.res[0], shortest = [...d.res].sort((a, b) => a.r.distance - b.r.distance)[0];
   const ws = windSummary(state.wf, key === 'out' ? state.A.ll : state.B.ll, d.t);
@@ -460,23 +619,23 @@ function card(key, title) {
   else if (saved >= 60) verdict = `<b>${best.r.name}</b> beats the shortest route by about <b>${mins(saved)} min</b> thanks to the wind. Expect ${windWords(best.s.avgHead)}.`;
   else if (best === shortest) verdict = `The shortest route, <b>${best.r.name}</b>, is also the best one for this wind. Expect ${windWords(best.s.avgHead)}.`;
   else verdict = `<b>${best.r.name}</b> is quickest by a hair, so pick whichever you prefer. Expect ${windWords(best.s.avgHead)}.`;
-  const rows = d.res.map((x, i) => `<tr class="pick ${i === 0 ? 'best' : ''}" data-k="${key}" data-i="${i}"><td><span class="dot" style="background:${x.r.color}"></span>${x.r.name}${i === 0 ? ' ✓' : ''}</td><td class="n">${km(x.r.distance)} km</td><td class="n">${fmtDur(x.s.time)}</td><td class="n">${x.s.avgHead >= 0 ? '+' : ''}${x.s.avgHead.toFixed(1)} m/s</td><td class="n">${(x.s.time - x.calm) >= 0 ? '+' : ''}${mins(x.s.time - x.calm)} min</td></tr>`).join('');
+  const rows = d.res.map((x, i) => `<tr class="pick ${i === 0 ? 'best' : ''}" data-k="${key}" data-i="${i}"><td><span class="dot" style="background:${x.r.color}"></span>${x.r.name}${i === 0 ? ' ✓' : ''}</td><td class="n">${km(x.r.distance)} km</td><td class="n">${Math.round(x.s.climb)} m</td><td class="n">${fmtDur(x.s.time)}</td><td class="n">${x.s.avgHead >= 0 ? '+' : ''}${x.s.avgHead.toFixed(1)} m/s</td><td class="n">${(x.s.time - x.calm) >= 0 ? '+' : ''}${mins(x.s.time - x.calm)} min</td></tr>`).join('');
   const top = Math.min(...d.win.map(w => w.time)), maxT = Math.max(...d.win.map(w => w.time)), minT = Math.min(top, maxT - 60);
-  const bars = d.win.map(w => `<div class="${w.k === 0 ? 'cur' : w.time === top ? 'top' : ''}" style="height:${18 + 82 * (w.time - minT) / Math.max(1, maxT - minT)}%" title="Leave ${clock(w.t)}: ${fmtDur(w.time)}"></div>`).join('');
+  const flat = maxT - top < 60, bars = d.win.map(w => `<div class="${w.k === 0 ? 'cur' : !flat && w.time === top ? 'top' : ''}" style="height:${flat ? 50 : 18 + 82 * (w.time - minT) / Math.max(1, maxT - minT)}%" title="Leave ${clock(w.t)}: ${fmtDur(w.time)}"></div>`).join('');
   const ticks = d.win.map(w => `<span>${w.k % 2 === 0 ? clock(w.t) : ''}</span>`).join('');
   const bestWin = d.win.find(w => w.time === top);
   const winNote = bestWin.k === 0 || d.win.find(w => w.k === 0).time - top < 60 ? 'Your chosen time is about as good as it gets.' : `Leaving at <b>${clock(bestWin.t)}</b> would save about ${mins(d.win.find(w => w.k === 0).time - top)} min.`;
   return `<article class="card"><h2>${title} · ${clock(d.t)}</h2>
     <div class="big">${fmtDur(best.s.time)}</div>
-    <p class="verdict">${verdict}</p>
+    <p class="verdict">${verdict} ${climbNote(best)}</p>
     ${wxLine}
     <div class="wind">${arrowSvg(ws.from)}<span>Wind from the ${ws.name}, ${ws.spd.toFixed(1)} m/s at 10 m, gusts to ${ws.gust.toFixed(0)} m/s</span></div>
-    <div class="scroll"><table><thead><tr><th>Route</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Headwind</th><th class="n">vs calm</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table><thead><tr><th>Route</th><th class="n">Distance</th><th class="n">Climb</th><th class="n">Time</th><th class="n">Headwind</th><th class="n">vs calm</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="win"><h3>Shorter bars mean a faster ride. ${winNote}</h3><div class="bars">${bars}</div><div class="ticks">${ticks}</div></div>
   </article>`;
 }
 function renderCards() {
-  $('cards').innerHTML = card('out', 'Going') + card('ret', 'Coming back');
+  $('cards').innerHTML = state.trip === 'loop' ? loopCard() : card('out', 'Going') + card('ret', 'Coming back');
   $('cards').querySelectorAll('tr.pick').forEach(tr => tr.onclick = () => { state.sel[tr.dataset.k] = +tr.dataset.i; setView(tr.dataset.k); });
 }
 function headColor(h) { // blue tailwind, grey neutral, orange headwind
@@ -491,10 +650,18 @@ function setView(v) {
   state.layers.forEach(l => map.removeLayer(l)); state.layers = [];
   const d = state[v]; if (!d) return;
   const selI = state.sel[v];
-  d.res.forEach((x, i) => { if (i !== selI) state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: x.r.color, weight: 5, opacity: 0.8, dashArray: '8 7' }).addTo(map)); });
+  const drawn = new Set([d.res[selI].r.loop]);
+  d.res.forEach((x, i) => { if (i === selI) return; if (x.r.loop != null) { if (drawn.has(x.r.loop)) return; drawn.add(x.r.loop); } state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: x.r.color, weight: 5, opacity: 0.8, dashArray: '8 7' }).addTo(map)); });
   const x = d.res[selI];
   state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: '#fff', weight: 11, opacity: 0.95 }).addTo(map));
   x.r.segs.forEach((s, i) => state.layers.push(L.polyline([[s.a[1], s.a[0]], [s.b[1], s.b[0]]], { color: headColor(x.s.per[i]), weight: 7, opacity: 1, lineCap: 'round' }).addTo(map)));
+  // chevrons showing which way to ride
+  const segs = x.r.segs, nArrows = Math.max(3, Math.min(10, Math.round(x.r.distance / 2500)));
+  for (let k = 1; k <= nArrows; k++) {
+    const sg = segs[Math.min(segs.length - 1, Math.floor(k * segs.length / (nArrows + 1)))];
+    state.layers.push(L.marker([sg.mid[1], sg.mid[0]], { interactive: false, keyboard: false, zIndexOffset: 500, icon: L.divIcon({ className: '', iconSize: [22, 22], iconAnchor: [11, 11],
+      html: `<svg width="22" height="22" viewBox="-11 -11 22 22"><g transform="rotate(${sg.hdg})"><circle r="10" fill="#fff" stroke="#11151a" stroke-width="1.5"/><path d="M-5 3 L0 -4 L5 3" fill="none" stroke="#11151a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g></svg>` }) }).addTo(map));
+  }
   map.fitBounds(L.polyline(x.r.coords.map(c => [c[1], c[0]])).getBounds().pad(0.15));
   queueWind();
 }
