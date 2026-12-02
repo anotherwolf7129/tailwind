@@ -38,7 +38,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid 
 .mapwrap{position:relative;margin:0 max(4vw,16px);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
 #map{height:min(58vh,520px);background:var(--panel)}
 .legend{position:absolute;z-index:500;right:10px;bottom:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px}
-.ramp{width:150px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--tail),#c9ced6,var(--head));margin:4px 0 2px}
+.ramp{width:150px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--tail),#2d3440,var(--head));margin:4px 0 2px}
 .ramp+div{display:flex;justify-content:space-between;color:var(--mute)}
 .tabs{position:absolute;z-index:500;left:10px;top:10px;display:flex;gap:6px}
 .tabs button{width:auto;min-height:38px;font-size:14px;font-weight:600;cursor:pointer}
@@ -90,7 +90,7 @@ footer a{color:inherit}
 <div class="mapwrap">
   <div id="map"></div>
   <div class="tabs"><button id="t-out" aria-pressed="true">Going</button><button id="t-ret" aria-pressed="false">Coming back</button></div>
-  <div class="legend">Wind along the route<div class="ramp"></div><div><span>tailwind</span><span>headwind</span></div></div>
+  <div class="legend">Wind along the route<div class="ramp"></div><div><span>tailwind</span><span>calm</span><span>headwind</span></div></div>
 </div>
 
 <section class="cards" id="cards"><div class="empty" style="grid-column:1/-1">Set a start and destination, then press Find best routes.</div></section>
@@ -448,7 +448,7 @@ function renderCards() {
 function headColor(h) { // blue tailwind, grey neutral, orange headwind
   const t = Math.max(-1, Math.min(1, h / 4));
   const mix = (a, b, f) => a.map((v, i) => Math.round(v + (b[i] - v) * f));
-  const c = t < 0 ? mix([201, 206, 214], [31, 122, 224], -t) : mix([201, 206, 214], [240, 100, 30], t);
+  const c = t < 0 ? mix([45, 52, 64], [20, 110, 235], -t) : mix([45, 52, 64], [245, 95, 20], t);
   return `rgb(${c})`;
 }
 function setView(v) {
@@ -457,10 +457,10 @@ function setView(v) {
   state.layers.forEach(l => map.removeLayer(l)); state.layers = [];
   const d = state[v]; if (!d) return;
   const selI = state.sel[v];
-  d.res.forEach((x, i) => { if (i !== selI) state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: x.r.color, weight: 4, opacity: 0.45, dashArray: '6 6' }).addTo(map)); });
+  d.res.forEach((x, i) => { if (i !== selI) state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: x.r.color, weight: 5, opacity: 0.8, dashArray: '8 7' }).addTo(map)); });
   const x = d.res[selI];
-  state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: '#000', weight: 10, opacity: 0.25 }).addTo(map));
-  x.r.segs.forEach((s, i) => state.layers.push(L.polyline([[s.a[1], s.a[0]], [s.b[1], s.b[0]]], { color: headColor(x.s.per[i]), weight: 6, opacity: 1 }).addTo(map)));
+  state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: '#fff', weight: 11, opacity: 0.95 }).addTo(map));
+  x.r.segs.forEach((s, i) => state.layers.push(L.polyline([[s.a[1], s.a[0]], [s.b[1], s.b[0]]], { color: headColor(x.s.per[i]), weight: 7, opacity: 1, lineCap: 'round' }).addTo(map)));
   for (const st of state.wf.stations) {
     const ws = windSummary(state.wf, [st.lon, st.lat], d.t);
     state.layers.push(L.marker([st.lat, st.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div style="color:#11151a;background:#fffc;border-radius:50%;width:34px;height:34px;opacity:.85">${arrowSvg(ws.from)}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }) }).addTo(map));
