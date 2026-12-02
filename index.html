@@ -32,7 +32,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid 
 .go{background:var(--ink);color:var(--bg);border:0;font-weight:600;cursor:pointer}
 .go:disabled{opacity:.5;cursor:wait}
 .row{display:flex;gap:8px}
-.hint{padding:0 max(4vw,16px);color:var(--mute);font-size:14px;margin:2px 0 8px}
+.pickbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:2px max(4vw,16px) 10px;font-size:14px;color:var(--mute)}
+.mode{width:auto;min-height:40px;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:7px;padding:6px 12px}
+.mode i{font-style:normal;color:#fff;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px}
+.mode[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--panel)}
+#map{cursor:crosshair}
 #status{padding:0 max(4vw,16px);min-height:22px;font-size:14px}
 #status.err{color:var(--head)}
 .mapwrap{position:relative;margin:0 max(4vw,16px);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
@@ -88,7 +92,12 @@ footer a{color:inherit}
   <div><label for="rider">Rider</label><select id="rider"><option value="casual">Casual, upright bike</option><option value="commute" selected>Commuter</option><option value="road">Road bike, tucked</option></select></div>
   <div><label>&nbsp;</label><div class="row"><button type="button" id="swap" style="width:auto" aria-label="Swap start and destination">⇅</button><button class="go" id="plan">Find best routes</button></div></div>
 </form>
-<p class="hint">Tap the map once for the start and again for the destination. Forecasts cover the next few days.</p>
+<div class="pickbar" role="group" aria-label="What a tap on the map sets">
+  <span>Tap the map to set</span>
+  <button type="button" id="m-A" class="mode" aria-pressed="true"><i style="background:#11151a">A</i>Start</button>
+  <button type="button" id="m-B" class="mode" aria-pressed="false"><i style="background:#f0641e">B</i>Destination</button>
+  <button type="button" id="locate" class="mode">Use my location as start</button>
+</div>
 <div id="status" role="status"></div>
 
 <div class="mapwrap">
@@ -298,10 +307,17 @@ function setPoint(which, lonlat, label) {
   persist();
 }
 const fmtLL = (lon, lat) => `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+function setMode(m) {
+  state.mode = m;
+  $('m-A').setAttribute('aria-pressed', m === 'A'); $('m-B').setAttribute('aria-pressed', m === 'B');
+}
+$('m-A').onclick = () => setMode('A');
+$('m-B').onclick = () => setMode('B');
 map.on('click', e => {
-  const ll = [e.latlng.lng, e.latlng.lat];
-  setPoint(!state.A ? 'A' : 'B', ll, fmtLL(...ll));
-  if (state.A && state.B) map.fitBounds(L.latLngBounds([[state.A.ll[1], state.A.ll[0]], [state.B.ll[1], state.B.ll[0]]]).pad(0.3));
+  const ll = [e.latlng.lng, e.latlng.lat], which = state.mode || 'A';
+  setPoint(which, ll, fmtLL(...ll));
+  if (which === 'A') setMode('B');   // after the start, the next tap sets the destination
+  if (which === 'B' && state.A) map.fitBounds(L.latLngBounds([[state.A.ll[1], state.A.ll[0]], [state.B.ll[1], state.B.ll[0]]]).pad(0.3));
 });
 if (saved.A) setPoint('A', saved.A.ll, saved.A.label);
 if (saved.B) setPoint('B', saved.B.ll, saved.B.label);
@@ -324,6 +340,7 @@ function wireSearch(inputId, which) {
           const p = js[+b.dataset.i];
           setPoint(which, [+p.lon, +p.lat], p.display_name.split(',').slice(0, 2).join(','));
           box.style.display = 'none'; map.setView([+p.lat, +p.lon], 14);
+          if (which === 'A') setMode('B');
         });
       } catch (e) { box.style.display = 'none'; }
     }, 400);
@@ -331,6 +348,18 @@ function wireSearch(inputId, which) {
   inp.addEventListener('blur', () => setTimeout(() => box.style.display = 'none', 200));
 }
 wireSearch('from', 'A'); wireSearch('to', 'B');
+setMode(state.A && !state.B ? 'B' : 'A');
+$('from').addEventListener('focus', () => setMode('A'));
+$('to').addEventListener('focus', () => setMode('B'));
+$('locate').onclick = () => {
+  if (!navigator.geolocation) return status('This browser cannot share your location.', true);
+  status('Finding your location…');
+  navigator.geolocation.getCurrentPosition(p => {
+    const ll = [p.coords.longitude, p.coords.latitude];
+    setPoint('A', ll, 'My location'); setMode('B'); status('');
+    map.setView([ll[1], ll[0]], Math.max(map.getZoom(), 14));
+  }, () => status('Location permission was denied. Search for your start or tap the map instead.', true), { enableHighAccuracy: true, timeout: 10000 });
+};
 $('swap').onclick = () => { const a = state.A, b = state.B; if (a) setPoint('B', a.ll, a.label); if (b) setPoint('A', b.ll, b.label); };
 
 // Data fetching
