@@ -37,7 +37,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid 
 #status.err{color:var(--head)}
 .mapwrap{position:relative;margin:0 max(4vw,16px);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
 #map{height:min(58vh,520px);background:var(--panel)}
-.legend{position:absolute;z-index:500;right:10px;bottom:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px}
+.windchip{pointer-events:none;position:absolute;z-index:500;right:10px;top:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px;color:var(--mute)}
+.windchip b{color:var(--ink)}
+.wa{display:grid;justify-items:center;pointer-events:none}
+.wa span{font:600 12px Barlow,sans-serif;color:#11151a;background:#ffffffe0;border-radius:6px;padding:0 4px;margin-top:-2px}
+.legend{position:absolute;z-index:500;right:10px;bottom:10px;max-width:190px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px}
 .ramp{width:150px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--tail),#2d3440,var(--head));margin:4px 0 2px}
 .ramp+div{display:flex;justify-content:space-between;color:var(--mute)}
 .tabs{position:absolute;z-index:500;left:10px;top:10px;display:flex;gap:6px}
@@ -70,7 +74,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var
 .empty{color:var(--mute);padding:28px 18px;text-align:center;background:var(--panel);border-radius:14px}
 footer{padding:0 max(4vw,16px) 28px;color:var(--mute);font-size:13px}
 footer a{color:inherit}
-@media(max-width:600px){#map{height:46vh}.legend{display:none}}
+@media(max-width:600px){#map{height:46vh}.legend{display:none}.windchip{top:auto;bottom:10px;right:10px}}
 </style>
 </head>
 <body>
@@ -90,7 +94,8 @@ footer a{color:inherit}
 <div class="mapwrap">
   <div id="map"></div>
   <div class="tabs"><button id="t-out" aria-pressed="true">Going</button><button id="t-ret" aria-pressed="false">Coming back</button></div>
-  <div class="legend">Wind along the route<div class="ramp"></div><div><span>tailwind</span><span>calm</span><span>headwind</span></div></div>
+  <div class="windchip" id="windchip">Loading wind…</div>
+  <div class="legend">Wind along the route<div class="ramp"></div><div><span>tailwind</span><span>calm</span><span>headwind</span></div><div style="margin-top:6px">Arrows show where the wind blows, numbers in m/s</div></div>
 </div>
 
 <section class="cards" id="cards"><div class="empty" style="grid-column:1/-1">Set a start and destination, then press Find best routes.</div></section>
@@ -461,12 +466,51 @@ function setView(v) {
   const x = d.res[selI];
   state.layers.push(L.polyline(x.r.coords.map(c => [c[1], c[0]]), { color: '#fff', weight: 11, opacity: 0.95 }).addTo(map));
   x.r.segs.forEach((s, i) => state.layers.push(L.polyline([[s.a[1], s.a[0]], [s.b[1], s.b[0]]], { color: headColor(x.s.per[i]), weight: 7, opacity: 1, lineCap: 'round' }).addTo(map)));
-  for (const st of state.wf.stations) {
-    const ws = windSummary(state.wf, [st.lon, st.lat], d.t);
-    state.layers.push(L.marker([st.lat, st.lon], { interactive: false, icon: L.divIcon({ className: '', html: `<div style="color:#11151a;background:#fffc;border-radius:50%;width:34px;height:34px;opacity:.85">${arrowSvg(ws.from)}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }) }).addTo(map));
-  }
   map.fitBounds(L.polyline(x.r.coords.map(c => [c[1], c[0]])).getBounds().pad(0.15));
+  queueWind();
 }
+// Always-on wind layer: a grid of forecast arrows over the visible map
+const windLayer = L.layerGroup().addTo(map);
+let windTimer, windReq = 0;
+function windTime() {
+  const d = state[state.view];
+  if (d) return d.t;
+  const t = new Date($('dep').value).getTime() / 1000;
+  return t > 0 ? t : Date.now() / 1000;
+}
+function windIcon(spd, from) {
+  const len = 12 + Math.min(spd, 12) * 2.2;            // longer arrow for stronger wind
+  const col = spd < 2 ? '#4a5563' : spd < 5 ? '#1666d6' : spd < 8 ? '#e0610e' : '#c8102e';
+  const rot = (from + 180) % 360;                        // arrow points where the air is going
+  return L.divIcon({ className: '', iconSize: [60, 60], iconAnchor: [30, 30], html:
+    `<div class="wa"><svg width="60" height="46" viewBox="-30 -23 60 46"><g transform="rotate(${rot})"><path d="M0 ${-len / 2 - 6} L7 ${-len / 2 + 5} L2 ${-len / 2 + 3} L2 ${len / 2} L-2 ${len / 2} L-2 ${-len / 2 + 3} L-7 ${-len / 2 + 5} Z" fill="${col}" stroke="#fff" stroke-width="1.6" paint-order="stroke"/></g></svg><span>${spd.toFixed(1)}</span></div>` });
+}
+async function drawWind() {
+  const id = ++windReq, b = map.getBounds(), t = windTime();
+  const cols = map.getSize().x < 500 ? 3 : 5, rows = map.getSize().y < 400 ? 3 : 4;
+  const pts = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++)
+    pts.push([b.getWest() + (c + 0.5) * (b.getEast() - b.getWest()) / cols, b.getNorth() - (r + 0.5) * (b.getNorth() - b.getSouth()) / rows]);
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${pts.map(p => p[1].toFixed(3)).join(',')}&longitude=${pts.map(p => p[0].toFixed(3)).join(',')}&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms&timeformat=unixtime&forecast_days=7`;
+    let js = await (await fetch(url)).json(); if (!Array.isArray(js)) js = [js];
+    if (id !== windReq) return;
+    const field = makeWindField(js.map((x, i) => ({ lon: pts[i][0], lat: pts[i][1], t: x.hourly.time, spd: x.hourly.wind_speed_10m, dir: x.hourly.wind_direction_10m })));
+    windLayer.clearLayers();
+    let sum = 0;
+    for (const p of pts) {
+      const w = field(p[0], p[1], t), spd = Math.hypot(w.u, w.v), from = (Math.atan2(-w.u, -w.v) / DEG + 360) % 360;
+      sum += spd;
+      L.marker([p[1], p[0]], { icon: windIcon(spd, from), interactive: false, keyboard: false }).addTo(windLayer);
+    }
+    $('windchip').innerHTML = `Wind at <b>${clock(t)}</b> · avg ${(sum / pts.length).toFixed(1)} m/s`;
+  } catch (e) { $('windchip').textContent = 'Wind forecast unavailable'; }
+}
+const queueWind = () => { clearTimeout(windTimer); windTimer = setTimeout(drawWind, 500); };
+map.on('moveend', queueWind);
+$('dep').addEventListener('change', () => { if (!state.out) queueWind(); });
+queueWind();
+
 $('t-out').onclick = () => state.out && setView('out');
 $('t-ret').onclick = () => state.ret && setView('ret');
 }
